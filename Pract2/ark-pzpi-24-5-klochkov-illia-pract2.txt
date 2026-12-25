@@ -1,0 +1,981 @@
+Харківський національний університет радіоелектроніки
+Факультет комп’ютерних наук
+Катедра програмної інженерії
+
+ЗВІТ
+до практичного завдання № 2
+з дисципліни “Аналіз та рефакторинг коду”
+на тему: “Методи рефакторингу коду програмного забезпечення”
+
+Виконав
+ст. гр. ПЗПІ-24-5
+Клочков Ілля	Перевірив
+ст. викладач катедри ПІ
+Сокорчук Ігор Петрович
+
+Харків – 2026
+1	ІСТОРІЯ ЗМІН
+Зміни, внесені до звіту, наведено в таблиці 1.1.
+Таблиця 1.1 – Історія змін звіту
+№	Дата	Версія звіту	Опис змін та виправлень
+1	22.12.2026	0.1	Створено розділи “Завдання”, “Опис виконаної роботи”, “Висновки”, “Використані джерела”, додатки Б і В
+
+Версія 0.1 є першою редакцією звіту.
+2	ЗАВДАННЯ
+Обрати три методи рефакторингу з книги М. Фаулера “Refactoring: Improving the Design of Existing Code” і застосувати їх до власного програмного коду. Для кожного методу описати проблему, навести код до рефакторингу, пояснити суть методу, навести код після рефакторингу та вказати переваги. Підготувати презентацію з 12 слайдів, відеодоповідь тривалістю 7–9 хв і звіт, а програмний код прикладів розмістити в репозиторії GitHub.
+Для роботи обрано методи “Параметризація методу” (Parameterize Method), “Введення Null-об’єкта” (Introduce Null Object) та “Вбудовування методу” (Inline Method).
+3	ОПИС ВИКОНАНОЇ РОБОТИ
+3.1	Вибір методів та вихідного коду
+М. Фаулер визначає рефакторинг як зміну внутрішньої структури програми, що полегшує її розуміння та подальші зміни і не впливає на спостережувану поведінку [1]. З цього визначення випливають дві вимоги до роботи: результат кожного методу має бути легшим для супроводу, а поведінка коду до і після має збігатися. Другу вимогу перевірено тестами.
+Приклади взято з командного навчального проєкту Pharmix, маркетплейсу аптек із серверною частиною мовою Python. Використано два фрагменти, які написав автор звіту:
+    • модуль working_hours.py обсягом 327 рядків описує тижневий графік роботи аптеки, перевіряє його за допомогою бібліотеки Pydantic [4] та визначає, чи відчинена аптека зараз;
+    • функції модуля _widgets.py формують HTML-код кольорових позначок для панелі адміністратора. Три рядки словника кольорів у цьому модулі додав інший учасник команди, методи рефакторингу їх не змінюють.
+Обрані методи та місця їх застосування наведено в таблиці 3.1.
+Таблиця 3.1 – Обрані методи рефакторингу
+Метод	Місце в коді	Проблема
+Параметризація методу	_valid_open, _valid_close	дві функції з однаковим алгоритмом
+Введення Null-об’єкта	поля днів у класі WorkingHours	повторні перевірки на None для вихідних днів
+Вбудовування методу	status_badge	функція лише викликає іншу функцію
+
+У другому виданні книги ці методи мають назви Parameterize Function, Introduce Special Case та Inline Function [2]. У звіті використано назви першого видання.
+Модуль позначок у проєкті залежить від бібліотеки starlette-admin. Для демонстрації з нього виділено функції позначок, а метод класу EnumBadgeField, який їх викликає, замінено функцією serialize_enum з тією самою логікою. Модуль графіка роботи скопійовано без змін. Код до рефакторингу розміщено в каталозі before, після рефакторингу в каталозі after.
+3.2	Параметризація методу
+3.2.1	Проблема та її наслідки
+Функції _valid_open і _valid_close перевіряють час відкриття та закриття. Обидві порівнюють рядок з регулярним виразом, у разі невідповідності створюють виняток ValueError і повертають вхідне значення. Відмінність полягає у виразі та тексті повідомлення: закриття о 24:00 дозволене, а відкриття о 24:00 ні.
+Це дублювання коду. Зміна спільної частини, наприклад типу винятку або початку повідомлення, потребує однакових правок у двох місцях. Якщо одну з функцій пропустити, поля одного об’єкта перевірятимуться за різними правилами. Крім того, читач має порівняти функції порядково, щоб знайти відмінність між ними.
+3.2.2	Код до рефакторингу
+Функції перевірки мають такий вигляд:
+ 
+ 1  def _valid_open(v: str) -> str:
+ 2      if not _TIME_RE.match(v):
+ 3          raise ValueError(f"Invalid open time '{v}', expected HH:MM
+                (00:00–23:59)")
+ 4      return v
+ 5
+ 6
+ 7  def _valid_close(v: str) -> str:
+ 8      if not _TIME_OR_24_RE.match(v):
+ 9          raise ValueError(f"Invalid close time '{v}', expected HH:MM
+                (00:00–23:59) or 24:00")
+10      return v
+ 
+Кожну функцію викликає один валідатор поля класу DayHours.
+3.2.3	Обґрунтування методу
+Метод “Параметризація методу” застосовують, коли кілька методів виконують подібні дії і відрізняються лише значеннями всередині тіла. Замість них створюють один метод, а різні значення передають параметрами [1].
+У цьому випадку алгоритм функцій збігається повністю, а відмінності є даними: назва поля, регулярний вираз і опис очікуваного формату. Порядок дій такий: створити функцію _valid_time з трьома додатковими параметрами, замінити виклик _valid_open, запустити тести, повторити те саме для _valid_close і видалити старі функції.
+3.2.4	Код після рефакторингу
+Спільний алгоритм міститься в одній функції:
+ 
+1  def _valid_time(v: str, name: str, pattern: re.Pattern[str],
+       expected: str) -> str:
+2      if not pattern.match(v):
+3          raise ValueError(f"Invalid {name} time '{v}', expected
+               {expected}")
+4      return v
+ 
+Валідатори полів передають їй значення, якими відрізнялися старі функції:
+ 
+1      @field_validator("open")
+2      @classmethod
+3      def validate_open(cls, v: str) -> str:
+4          return _valid_time(v, "open", _TIME_RE, "HH:MM
+               (00:00–23:59)")
+5
+6      @field_validator("close")
+7      @classmethod
+8      def validate_close(cls, v: str) -> str:
+9          return _valid_time(v, "close", _TIME_OR_24_RE, "HH:MM
+               (00:00–23:59) or 24:00")
+ 
+Тексти повідомлень про помилки не змінилися, тому клієнти API отримують ті самі відповіді.
+3.2.5	Переваги та обмеження
+Правило перевірки часу описане один раз, а відмінність між полями видно безпосередньо у валідаторах. Для нового поля з часом, наприклад початку перерви, достатньо ще одного виклику _valid_time.
+Недоліком є кількість параметрів. Функція приймає чотири аргументи, а Р. Мартін радить уникати функцій, у яких їх більше трьох [3]. Коротший варіант із логічним параметром allow_24 не обрано: такий параметр повертає розгалуження всередину функції, а з виклику _valid_time(v, "close", True) незрозуміло, що означає True. Метод також не підходить для функцій, схожих лише зовні. Якщо правила для відкриття та закриття надалі розвиватимуться по-різному, спільна функція почне накопичувати умови, і її доведеться знову розділити.
+3.3	Введення Null-об’єкта
+3.3.1	Проблема та її наслідки
+Клас WorkingHours має сім полів типу DayHours | None, де None означає вихідний день. Методи is_always_open і format_human та функція compute_is_open_now працюють з днями тижня, тому кожен із цих фрагментів окремо обробляє None. У модулі налічується вісім таких перевірок.
+Пропущена перевірка не виявляється під час запуску програми. Помилка AttributeError: 'NoneType' object has no attribute 'open' виникне лише для аптеки, у графіку якої є вихідний. Крім того, перевірки ускладнюють умови: порівняння двох сусідніх днів у format_human займає вісім рядків, хоча виражає просту думку “години однакові”.
+3.3.2	Код до рефакторингу
+Метод is_always_open перевіряє кожен день на None перед зверненням до його полів:
+ 
+1          return all(
+2              getattr(self, d) is not None
+3              and getattr(self, d).open == "00:00"
+4              and getattr(self, d).close == "24:00"
+5              for d in _DAYS
+6          )
+ 
+Метод format_human об’єднує сусідні дні з однаковими годинами. Чотири перевірки потрібні лише для порівняння днів:
+ 
+1              same = (
+2                  group_hours is None and dh is None
+3              ) or (
+4                  group_hours is not None
+5                  and dh is not None
+6                  and dh.open == group_hours.open
+7                  and dh.close == group_hours.close
+8              )
+ 
+Функція compute_is_open_now окремо перевіряє вчорашній день, бо нічна зміна може тривати після півночі, і сьогоднішній:
+ 
+ 1      yesterday = getattr(wh, prev_day_key)
+ 2      if yesterday is not None:
+ 3          o_prev = _to_minutes(yesterday.open)
+ 4          c_prev = _to_minutes(yesterday.close)
+ 5          # Overnight: close < open (close wraps to next day)
+ 6          # If we are currently before close_prev, we are in
+                yesterday's overnight window
+ 7          if c_prev <= o_prev and current_min < c_prev:
+ 8              return True
+ 9
+10      if today is None:
+11          return False
+ 
+Повний код методів до рефакторингу наведено в додатку В.1.
+3.3.3	Обґрунтування методу
+Метод “Введення Null-об’єкта” замінює порожнє значення об’єктом, який має той самий інтерфейс, що й звичайний, і реалізує поведінку для випадку відсутності даних [1]. Викликач звертається до об’єкта без попередньої перевірки. Метод доцільний, коли більшість викликачів реагує на None однаково. Тут ця умова виконується: вихідний день ніколи не є цілодобовим, не охоплює жодної хвилини та завжди має підпис “вих.”.
+Обмеженням є формат зберігання. Графік зберігається в базі даних як JSON, де вихідний день записано значенням null, і в такому самому вигляді його повертає API. Заміна null на інший запис змінила б зовнішню поведінку, тобто не була б рефакторингом. Тому типи полів залишено без змін, а Null-об’єкт створюється лише під час читання дня методом hours_for.
+Щоб викликачі не зверталися до полів open і close напряму, дії над днем перенесено в клас DayHours: is_full_day, describe, covers і covers_next_day. Клас ClosedDay реалізує ті самі чотири методи. Це супровідний крок, без якого Null-об’єкту не було б чого реалізовувати.
+3.3.4	Код після рефакторингу
+Клас вихідного дня не має стану, тому для всіх днів використовується один об’єкт CLOSED_DAY:
+ 
+ 1  class ClosedDay:
+ 2      """Null Object for a closed day: answers the same questions as
+            DayHours."""
+ 3
+ 4      def is_full_day(self) -> bool:
+ 5          return False
+ 6
+ 7      def describe(self) -> str:
+ 8          return "вих."
+ 9
+10      def covers(self, minute: int) -> bool:
+11          return False
+12
+13      def covers_next_day(self, minute: int) -> bool:
+14          return False
+15
+16
+17  CLOSED_DAY = ClosedDay()
+ 
+Єдина перевірка на None розташована в методі hours_for класу WorkingHours. Метод is_always_open після зміни складається з одного виразу:
+ 
+1      def hours_for(self, day: str) -> DayHours | ClosedDay:
+2          """Hours of the given weekday; a null day becomes
+               CLOSED_DAY."""
+3          hours = getattr(self, day)
+4          return CLOSED_DAY if hours is None else hours
+5
+6      def is_always_open(self) -> bool:
+7          """Returns True when every day is 00:00–24:00."""
+8          return all(self.hours_for(d).is_full_day() for d in _DAYS)
+ 
+Порівняння днів у format_human скоротилося до виразу dh == group_hours: моделі Pydantic порівнюються за значеннями полів, а вихідні дні представлені одним об’єктом. Завершальна частина compute_is_open_now не розрізняє робочі та вихідні дні:
+ 
+ 1      today = wh.hours_for(day_key)
+ 2
+ 3      # Overnight from the *previous* day (e.g. prev closes at 06:00
+            today)
+ 4      prev_day_key = _DAYS[(now.isoweekday() - 2) % 7]
+ 5      yesterday = wh.hours_for(prev_day_key)
+ 6      # If we are currently before close_prev, we are in yesterday's
+            overnight window
+ 7      if yesterday.covers_next_day(current_min):
+ 8          return True
+ 9
+10      return today.covers(current_min)
+ 
+Обчислення меж зміни перейшли в методи covers і covers_next_day класу DayHours, наведені в додатку В.2.
+3.3.5	Переваги та обмеження
+Кількість перевірок вихідного дня на None до і після рефакторингу наведено в таблиці 3.2. Перевірки, не пов’язані з вихідними днями, до підрахунку не входять. Наприклад, compute_is_open_now і надалі повертає None, якщо графік не задано взагалі: для користувача “невідомо” і “зачинено” є різними відповідями.
+Таблиця 3.2 – Перевірки вихідного дня на None
+Місце	До (рядки файлу)	Після (рядки файлу)
+is_always_open	1 (91)	0
+format_human	5 (113, 121 двічі, 123, 124)	0
+Кінець таблиці 3.2
+Місце	До (рядки файлу)	Після (рядки файлу)
+compute_is_open_now	2 (192, 200)	0
+hours_for	методу не було	1 (129)
+Усього	8	1
+
+Новий код, що працює з днями через hours_for, не потребує власної перевірки. Функція compute_is_open_now скоротилася з 53 до 38 рядків, а правила для зміни та вихідного дня можна перевіряти окремо від функції.
+Метод має свою ціну. Після параметризації та введення Null-об’єкта файл збільшився з 327 до 341 рядка: параметризація прибрала 6 рядків, а Null-об’єкт додав 20. З’явився ще один клас, і кожен новий метод DayHours, потрібний викликачам, слід додавати також до ClosedDay. Пряме звернення до поля, наприклад schedule.sun, як і раніше, може повернути None, тому правило “читати день через hours_for” залишається домовленістю. Для однієї або двох перевірок такий рефакторинг був би зайвим. Null-об’єкт також може приховати помилку, якщо відсутність значення є винятковою ситуацією, а не звичайним станом.
+3.4	Вбудовування методу
+3.4.1	Проблема та її наслідки
+Функція status_badge складається з одного виклику _badge з тим самим аргументом. Вона не змінює дані, не задає значень за замовчуванням і не приховує складної логіки. У проєкті її викликає лише метод serialize_value класу EnumBadgeField, розташований у тому самому модулі.
+Зайвий рівень викликів не створює помилок, але ускладнює читання. Побачивши status_badge поруч із _badge, розробник очікує особливої обробки статусів і відкриває функцію, щоб переконатися в її відсутності. Крім того, в новому коді доводиться обирати між двома рівнозначними функціями.
+3.4.2	Код до рефакторингу
+Функція та місце її виклику мають такий вигляд:
+ 
+ 1  def status_badge(value: str) -> str:
+ 2      return _badge(value)
+ 3
+ 4  # ...
+ 5
+ 6  def serialize_enum(value: Any) -> str | None:
+ 7      """List/detail branch of EnumBadgeField.serialize_value without
+            starlette-admin."""
+ 8      if value is None:
+ 9          return None
+10      raw = value.value if hasattr(value, "value") else str(value)
+11      return status_badge(raw)
+ 
+Функція _badge, до якої переходить виклик, добирає кольори за текстом і формує HTML-код позначки.
+3.4.3	Обґрунтування методу
+Метод “Вбудовування методу” застосовують, коли тіло методу так само зрозуміле, як і його назва. Виклики замінюють тілом методу, а сам метод видаляють [1]. Перед цим потрібно переконатися, що метод не перевизначено в підкласах, і знайти всі його виклики. Функція status_badge не належить класу, а пошук за проєктом показав одне оголошення та один виклик.
+Сусідня функція bool_badge теж складається з одного рядка, проте її залишено. Вона перетворює логічне значення на підпис, має значення за замовчуванням, а її назва коротша та зрозуміліша за вираз _badge(true_label if value else false_label). Отже, рішення залежить від того, чи додає назва інформацію, а не від довжини функції.
+3.4.4	Код після рефакторингу
+Функцію status_badge видалено, а викликач звертається до _badge безпосередньо:
+ 
+1  def serialize_enum(value: Any) -> str | None:
+2      """List/detail branch of EnumBadgeField.serialize_value without
+           starlette-admin."""
+3      if value is None:
+4          return None
+5      raw = value.value if hasattr(value, "value") else str(value)
+6      return _badge(raw)
+ 
+Назву _badge не змінено. Підкреслення на початку позначає функцію для внутрішнього використання в модулі, і саме так її використовують EnumBadgeField та bool_badge. Якби позначка знадобилася іншому модулю, функцію слід було б перейменувати на загальнодоступну. Повний код функцій до і після рефакторингу наведено в додатках В.3 і В.4.
+3.4.5	Переваги та обмеження
+Шлях від викликача до формування HTML-коду став коротшим на один виклик, а в модулі залишилася одна функція для позначки з довільним текстом. Це невеликий рефакторинг: він прибрав одну функцію з двох рядків і не вплинув на решту коду.
+Вбудовування недоцільне, якщо метод перевизначають підкласи, якщо він належить до загальнодоступного інтерфейсу бібліотеки або якщо його назва пояснює складний вираз. Функцію status_badge довелося б створити знову, якби статуси отримали власні правила оформлення. Зворотний метод “Виділення методу” (Extract Method) дає змогу зробити це тоді, коли така потреба виникне.
+3.5	Перевірка незмінності поведінки
+У проєкті Pharmix для цих фрагментів не було модульних тестів, тому їх написано для цієї роботи з використанням бібліотеки pytest. Той самий набір тестів виконується для обох версій. Для цього використано параметризовану фікстуру [5], яка по черзі імпортує модуль з каталогів before і after:
+ 
+1  VERSIONS = ("before", "after")
+2
+3
+4  @pytest.fixture(params=VERSIONS)
+5  def working_hours(request: pytest.FixtureRequest) -> ModuleType:
+6      return import_module(f"{request.param}.working_hours")
+ 
+Тести охоплюють допустимі та недопустимі значення часу, точні тексти помилок, форматування графіка, нічні зміни, закриття о 24:00, розбір текстового графіка у старому форматі, перетворення в JSON і назад та HTML-код позначок з екрануванням спеціальних символів. Поточний час передається параметром now, тому результат цих перевірок не залежить від моменту запуску. Фікстури та основні тести наведено в додатках В.5–В.7.
+Ще три тести порівнюють версії між собою. Перший обчислює стан аптеки для кожної хвилини доби за 64 поєднань учорашнього та сьогоднішнього графіків, тобто для 92 160 моментів часу. Другий порівнює текстовий опис 16 384 варіантів тижня. Третій перевіряє, що JSON-схема моделі не змінилася.
+Команда python -m pytest -q завершилася з результатом “153 passed”: по 75 тестів для кожної версії та три порівняльні. Щоб переконатися, що тести здатні виявити помилку, у тимчасову копію коду після рефакторингу по одній внесено шість навмисних помилок. Результати наведено в таблиці 3.3.
+Таблиця 3.3 – Виявлення навмисних помилок тестами
+Навмисна помилка	Тестів не пройдено
+hours_for повертає None для вихідного дня	26
+для часу закриття використано вираз _TIME_RE	12
+serialize_enum повертає текст без позначки	7
+змінено підпис вихідного дня	5
+хвилину відкриття не враховано в робочому часі	3
+хвилину закриття нічної зміни враховано як робочу	2
+
+Набір тестів виявив усі шість помилок. Тести також зафіксували дефект початкового коду: якщо нічна зміна 22:00–06:00 починається в понеділок, а неділя вихідна, функція вважає аптеку відчиненою о 3:00 понеділка. Обидві версії повертають однаковий результат. Виправлення змінило б поведінку, тому його слід виконувати окремо від рефакторингу.
+Статичний аналізатор Ruff видає для модуля working_hours.py однакові чотири зауваження до і після рефакторингу, зокрема про невикористаний імпорт json. Вони не стосуються обраних методів, тому відповідний код залишено без змін.
+3.6	Інструменти автоматизованого рефакторингу
+Середовища розробки автоматизують частину кроків рефакторингу. Для трьох обраних методів розглянуто можливості PyCharm за його документацією. Рефакторинг у цій роботі виконано вручну.
+Вбудовування методу PyCharm підтримує безпосередньо. Команда Inline (Ctrl+Alt+N) підставляє тіло функції в місця виклику. Вона не працює, зокрема, для рекурсивних, асинхронних і перевизначених функцій та функцій з декораторами [6]. Функція status_badge до цих винятків не належить. Рішення про те, що її назва зайва, приймає розробник.
+Окремої команди, яка об’єднує подібні функції в одну параметризовану, немає. Частину роботи виконує команда Change Signature (Ctrl+F6): вона додає параметр зі значенням за замовчуванням та оновлює виклики функції [7]. Замінити константи в тілі параметрами, об’єднати дві функції та видалити зайву потрібно самостійно.
+Введення Null-об’єкта потребує найбільше ручної роботи. Інструмент може перейменувати метод або виділити його з наявного коду, проте не визначає, яка поведінка правильна для відсутнього значення і чи допустимо змінювати формат даних. Тому тести потрібні незалежно від способу виконання: автоматична команда зберігає синтаксичну коректність, а збереження поведінки в мові з динамічною типізацією перевіряє запуск коду.
+3.7	Презентація та відеодоповідь
+Презентація містить 12 слайдів, на яких для кожного методу показано проблему, код до рефакторингу, пояснення методу, код після рефакторингу та переваги. Слайди наведено в додатку Б. Фрагменти коду на слайдах скорочено, повні версії розміщено в репозиторії та частково в додатку В. Посилання на відеозапис доповіді та його хронологічний опис наведено в додатку А.
+ВИСНОВКИ
+У роботі застосовано три методи рефакторингу з книги М. Фаулера до власного коду проєкту Pharmix. Параметризація методу об’єднала дві функції перевірки часу в одну. Введення Null-об’єкта зменшило кількість перевірок вихідного дня на None з восьми до однієї без зміни формату JSON. Вбудовування методу прибрало функцію, яка лише передавала виклик далі.
+Методи відрізняються ціною. Вбудовування скорочує код і майже не має ризиків, якщо відомі всі виклики. Параметризація усуває дублювання, але збільшує кількість параметрів. Null-об’єкт спрощує викликачів, проте додає новий клас і збільшує обсяг файлу, тому виправданий лише за багаторазових перевірок.
+Незмінність поведінки підтверджено спільним набором тестів: усі 153 тести пройдено, а шість навмисно внесених помилок виявлено. Під час написання тестів знайдено дефект в обробці нічних змін, який існував до рефакторингу. Його залишено для окремого виправлення, щоб не поєднувати зміну структури зі зміною поведінки.
+ВИКОРИСТАНІ ДЖЕРЕЛА
+    1. Fowler M. Refactoring: Improving the Design of Existing Code. Reading : Addison-Wesley, 1999. 464 p.
+    2. Fowler M. Refactoring: Improving the Design of Existing Code. 2nd ed. Boston : Addison-Wesley, 2018. 448 p.
+    3. Martin R. C. Clean Code: A Handbook of Agile Software Craftsmanship. Upper Saddle River : Prentice Hall, 2008. 464 p.
+    4. Validators. Pydantic Documentation. URL: https://pydantic.dev/docs/validation/latest/concepts/validators/ (дата звернення: 22.12.2026).
+    5. How to use fixtures. pytest documentation. URL: https://docs.pytest.org/en/stable/how-to/fixtures.html (дата звернення: 22.12.2026).
+    6. Inline. PyCharm Documentation. URL: https://www.jetbrains.com/help/pycharm/inline.html (дата звернення: 22.12.2026).
+    7. Change signature. PyCharm Documentation. URL: https://www.jetbrains.com/help/pycharm/change-signature.html (дата звернення: 22.12.2026).
+ДОДАТОК А
+Відеозапис
+Відеозапис доповіді: https://youtu.be/iRkSvwnhaRQ
+Хронологічний опис відеозапису:
+00:00 — Вступ
+00:16 — Мета роботи та вихідний код
+00:52 — Parameterize Method: проблема
+01:34 — Parameterize Method: рішення
+01:59 — Introduce Null Object: проблема
+02:42 — Introduce Null Object: рішення
+03:26 — Introduce Null Object: результат
+04:27 — Inline Method: проблема та рішення
+04:54 — Перевірка незмінності поведінки
+05:09 — Інструменти, висновки та джерела
+ДОДАТОК Б
+Слайди презентації
+Слайди презентації наведено на рисунках Б.1–Б.12.
+
+Рисунок Б.1 – Титульний слайд презентації
+
+
+Рисунок Б.2 – Мета роботи та вихідний код
+
+
+Рисунок Б.3 – Parameterize Method: проблема
+
+
+Рисунок Б.4 – Parameterize Method: рішення
+
+
+Рисунок Б.5 – Introduce Null Object: проблема
+
+
+Рисунок Б.6 – Introduce Null Object: рішення
+
+
+Рисунок Б.7 – Introduce Null Object: результат
+
+
+Рисунок Б.8 – Inline Method
+
+
+Рисунок Б.9 – Перевірка незмінності поведінки
+
+
+Рисунок Б.10 – Інструменти рефакторингу: PyCharm
+
+
+Рисунок Б.11 – Висновки
+
+
+Рисунок Б.12 – Використані джерела
+ДОДАТОК В
+Програмний код
+В.1 Модуль графіка роботи до рефакторингу
+GitHub репозиторій: https://github.com/NureKlochkovIllia/ark-pzpi-24-5-klochkov-illia/blob/main/Pract2/ark-pzpi-24-5-klochkov-illia-pract2/before/working_hours.py
+Функції перевірки часу та клас DayHours:
+ 
+27  _TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+28  _TIME_OR_24_RE = re.compile(r"^(([01]\d|2[0-3]):[0-5]\d|24:00)$")
+29
+30
+31  def _valid_open(v: str) -> str:
+32      if not _TIME_RE.match(v):
+33          raise ValueError(f"Invalid open time '{v}', expected HH:MM
+                (00:00–23:59)")
+34      return v
+35
+36
+37  def _valid_close(v: str) -> str:
+38      if not _TIME_OR_24_RE.match(v):
+39          raise ValueError(f"Invalid close time '{v}', expected HH:MM
+                (00:00–23:59) or 24:00")
+40      return v
+41
+42
+43  # ------------------------------------------------------------------
+44  # Models
+45  # ------------------------------------------------------------------
+46
+47  class DayHours(BaseModel):
+48      """Open/close hours for a single day.
+49
+50      close may equal open or be "earlier" to represent overnight
+            shifts.
+51      close="24:00" means end of calendar day (same as "00:00" next
+            day).
+52      """
+53
+54      open: str
+55      close: str
+56
+57      @field_validator("open")
+58      @classmethod
+59      def validate_open(cls, v: str) -> str:
+60          return _valid_open(v)
+61
+62      @field_validator("close")
+63      @classmethod
+64      def validate_close(cls, v: str) -> str:
+65          return _valid_close(v)
+ 
+Методи is_always_open і format_human класу WorkingHours:
+ 
+ 88      def is_always_open(self) -> bool:
+ 89          """Returns True when every day is 00:00–24:00."""
+ 90          return all(
+ 91              getattr(self, d) is not None
+ 92              and getattr(self, d).open == "00:00"
+ 93              and getattr(self, d).close == "24:00"
+ 94              for d in _DAYS
+ 95          )
+ 96
+ 97      def format_human(self) -> str:
+ 98          """Short human-readable representation, e.g. 'Пн–Пт
+                 08:00–22:00; Сб 09:00–18:00; Нд вих.'"""
+ 99          if self.is_always_open():
+100              return "Цілодобово 24/7"
+101
+102          _UA = {"mon": "Пн", "tue": "Вт", "wed": "Ср", "thu": "Чт",
+103                 "fri": "Пт", "sat": "Сб", "sun": "Нд"}
+104
+105          # group consecutive days with same hours
+106          parts: list[str] = []
+107          group_start: str | None = None
+108          group_prev: str | None = None
+109          group_hours: DayHours | None = None
+110
+111          def _flush(start: str, end: str, hours: DayHours | None) ->
+                 str:
+112              label = _UA[start] if start == end else
+                     f"{_UA[start]}–{_UA[end]}"
+113              if hours is None:
+114                  return f"{label} вих."
+115              return f"{label} {hours.open}–{hours.close}"
+116
+117          days = list(_DAYS)
+118          for i, day in enumerate(days):
+119              dh = getattr(self, day)
+120              same = (
+121                  group_hours is None and dh is None
+122              ) or (
+123                  group_hours is not None
+124                  and dh is not None
+125                  and dh.open == group_hours.open
+126                  and dh.close == group_hours.close
+127              )
+128              if group_start is None:
+129                  group_start = day
+130                  group_prev = day
+131                  group_hours = dh
+132              elif same:
+133                  group_prev = day
+134              else:
+135                  parts.append(_flush(group_start, group_prev,
+                         group_hours))
+136                  group_start = day
+137                  group_prev = day
+138                  group_hours = dh
+139          if group_start is not None:
+140              parts.append(_flush(group_start, group_prev,
+                     group_hours))
+141
+142          return "; ".join(parts)
+ 
+Функції _to_minutes і compute_is_open_now:
+ 
+153  def _to_minutes(hhmm: str) -> int:
+154      """Convert "HH:MM" or "24:00" to minutes-since-midnight."""
+155      h, m = hhmm.split(":")
+156      return int(h) * 60 + int(m)
+157
+158
+159  def compute_is_open_now(
+160      wh: WorkingHours | dict | None,
+161      now: datetime | None = None,
+162  ) -> bool | None:
+163      """Return True/False if wh is set, None if schedule is absent.
+164
+165      Handles overnight shifts (close <= open, e.g. 22:00–06:00).
+166      `now` is for testing; defaults to the current Kyiv wall-clock
+             time.
+167      """
+168      if wh is None:
+169          return None
+170
+171      # Accept raw dict (from JSONB) as well as a parsed WorkingHours
+172      if isinstance(wh, dict):
+173          try:
+174              wh = WorkingHours.model_validate(wh)
+175          except Exception:
+176              return None
+177
+178      if now is None:
+179          now = datetime.now(_KYIV)
+180      elif now.tzinfo is None:
+181          now = now.replace(tzinfo=_KYIV)
+182
+183      # isoweekday(): 1=Mon … 7=Sun
+184      day_key = _DAYS[now.isoweekday() - 1]
+185      current_min = now.hour * 60 + now.minute
+186
+187      today = getattr(wh, day_key)
+188
+189      # Overnight from the *previous* day (e.g. prev closes at 06:00
+             today)
+190      prev_day_key = _DAYS[(now.isoweekday() - 2) % 7]
+191      yesterday = getattr(wh, prev_day_key)
+192      if yesterday is not None:
+193          o_prev = _to_minutes(yesterday.open)
+194          c_prev = _to_minutes(yesterday.close)
+195          # Overnight: close < open (close wraps to next day)
+196          # If we are currently before close_prev, we are in
+                 yesterday's overnight window
+197          if c_prev <= o_prev and current_min < c_prev:
+198              return True
+199
+200      if today is None:
+201          return False
+202
+203      o = _to_minutes(today.open)
+204      c = _to_minutes(today.close)
+205
+206      if c == 24 * 60:  # "24:00" — open until end of day
+207          return current_min >= o
+208      if c > o:  # normal day shift
+209          return o <= current_min < c
+210      # Overnight shift starting today (close wraps to tomorrow)
+211      return current_min >= o or current_min < c
+ 
+В.2 Модуль графіка роботи після рефакторингу
+GitHub репозиторій: https://github.com/NureKlochkovIllia/ark-pzpi-24-5-klochkov-illia/blob/main/Pract2/ark-pzpi-24-5-klochkov-illia-pract2/after/working_hours.py
+Функція перевірки часу, класи DayHours і ClosedDay:
+ 
+ 27  _TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+ 28  _TIME_OR_24_RE = re.compile(r"^(([01]\d|2[0-3]):[0-5]\d|24:00)$")
+ 29
+ 30
+ 31  def _valid_time(v: str, name: str, pattern: re.Pattern[str],
+         expected: str) -> str:
+ 32      if not pattern.match(v):
+ 33          raise ValueError(f"Invalid {name} time '{v}', expected
+                 {expected}")
+ 34      return v
+ 35
+ 36
+ 37  # -----------------------------------------------------------------
+ 38  # Models
+ 39  # -----------------------------------------------------------------
+ 40
+ 41  class DayHours(BaseModel):
+ 42      """Open/close hours for a single day.
+ 43
+ 44      close may equal open or be "earlier" to represent overnight
+             shifts.
+ 45      close="24:00" means end of calendar day (same as "00:00" next
+             day).
+ 46      """
+ 47
+ 48      open: str
+ 49      close: str
+ 50
+ 51      @field_validator("open")
+ 52      @classmethod
+ 53      def validate_open(cls, v: str) -> str:
+ 54          return _valid_time(v, "open", _TIME_RE, "HH:MM
+                 (00:00–23:59)")
+ 55
+ 56      @field_validator("close")
+ 57      @classmethod
+ 58      def validate_close(cls, v: str) -> str:
+ 59          return _valid_time(v, "close", _TIME_OR_24_RE, "HH:MM
+                 (00:00–23:59) or 24:00")
+ 60
+ 61      def is_full_day(self) -> bool:
+ 62          return self.open == "00:00" and self.close == "24:00"
+ 63
+ 64      def describe(self) -> str:
+ 65          return f"{self.open}–{self.close}"
+ 66
+ 67      def covers(self, minute: int) -> bool:
+ 68          """Whether the shift of this day includes the given minute
+                 of the same day."""
+ 69          o = _to_minutes(self.open)
+ 70          c = _to_minutes(self.close)
+ 71
+ 72          if c == 24 * 60:  # "24:00" — open until end of day
+ 73              return minute >= o
+ 74          if c > o:  # normal day shift
+ 75              return o <= minute < c
+ 76          # Overnight shift starting today (close wraps to tomorrow)
+ 77          return minute >= o or minute < c
+ 78
+ 79      def covers_next_day(self, minute: int) -> bool:
+ 80          """Whether the overnight shift of this day includes a
+                 minute of the next day."""
+ 81          o = _to_minutes(self.open)
+ 82          c = _to_minutes(self.close)
+ 83          # Overnight: close < open (close wraps to next day)
+ 84          return c <= o and minute < c
+ 85
+ 86
+ 87  class ClosedDay:
+ 88      """Null Object for a closed day: answers the same questions as
+             DayHours."""
+ 89
+ 90      def is_full_day(self) -> bool:
+ 91          return False
+ 92
+ 93      def describe(self) -> str:
+ 94          return "вих."
+ 95
+ 96      def covers(self, minute: int) -> bool:
+ 97          return False
+ 98
+ 99      def covers_next_day(self, minute: int) -> bool:
+100          return False
+101
+102
+103  CLOSED_DAY = ClosedDay()
+ 
+Методи hours_for, is_always_open і format_human класу WorkingHours:
+ 
+126      def hours_for(self, day: str) -> DayHours | ClosedDay:
+127          """Hours of the given weekday; a null day becomes
+                 CLOSED_DAY."""
+128          hours = getattr(self, day)
+129          return CLOSED_DAY if hours is None else hours
+130
+131      def is_always_open(self) -> bool:
+132          """Returns True when every day is 00:00–24:00."""
+133          return all(self.hours_for(d).is_full_day() for d in _DAYS)
+134
+135      def format_human(self) -> str:
+136          """Short human-readable representation, e.g. 'Пн–Пт
+                 08:00–22:00; Сб 09:00–18:00; Нд вих.'"""
+137          if self.is_always_open():
+138              return "Цілодобово 24/7"
+139
+140          _UA = {"mon": "Пн", "tue": "Вт", "wed": "Ср", "thu": "Чт",
+141                 "fri": "Пт", "sat": "Сб", "sun": "Нд"}
+142
+143          # group consecutive days with same hours
+144          parts: list[str] = []
+145          group_start: str | None = None
+146          group_prev: str | None = None
+147          group_hours: DayHours | ClosedDay = CLOSED_DAY
+148
+149          def _flush(start: str, end: str, hours: DayHours |
+                 ClosedDay) -> str:
+150              label = _UA[start] if start == end else
+                     f"{_UA[start]}–{_UA[end]}"
+151              return f"{label} {hours.describe()}"
+152
+153          days = list(_DAYS)
+154          for i, day in enumerate(days):
+155              dh = self.hours_for(day)
+156              same = dh == group_hours
+157              if group_start is None:
+158                  group_start = day
+159                  group_prev = day
+160                  group_hours = dh
+161              elif same:
+162                  group_prev = day
+163              else:
+164                  parts.append(_flush(group_start, group_prev,
+                         group_hours))
+165                  group_start = day
+166                  group_prev = day
+167                  group_hours = dh
+168          if group_start is not None:
+169              parts.append(_flush(group_start, group_prev,
+                     group_hours))
+170
+171          return "; ".join(parts)
+ 
+Функції _to_minutes і compute_is_open_now:
+ 
+182  def _to_minutes(hhmm: str) -> int:
+183      """Convert "HH:MM" or "24:00" to minutes-since-midnight."""
+184      h, m = hhmm.split(":")
+185      return int(h) * 60 + int(m)
+186
+187
+188  def compute_is_open_now(
+189      wh: WorkingHours | dict | None,
+190      now: datetime | None = None,
+191  ) -> bool | None:
+192      """Return True/False if wh is set, None if schedule is absent.
+193
+194      Handles overnight shifts (close <= open, e.g. 22:00–06:00).
+195      `now` is for testing; defaults to the current Kyiv wall-clock
+             time.
+196      """
+197      if wh is None:
+198          return None
+199
+200      # Accept raw dict (from JSONB) as well as a parsed WorkingHours
+201      if isinstance(wh, dict):
+202          try:
+203              wh = WorkingHours.model_validate(wh)
+204          except Exception:
+205              return None
+206
+207      if now is None:
+208          now = datetime.now(_KYIV)
+209      elif now.tzinfo is None:
+210          now = now.replace(tzinfo=_KYIV)
+211
+212      # isoweekday(): 1=Mon … 7=Sun
+213      day_key = _DAYS[now.isoweekday() - 1]
+214      current_min = now.hour * 60 + now.minute
+215
+216      today = wh.hours_for(day_key)
+217
+218      # Overnight from the *previous* day (e.g. prev closes at 06:00
+             today)
+219      prev_day_key = _DAYS[(now.isoweekday() - 2) % 7]
+220      yesterday = wh.hours_for(prev_day_key)
+221      # If we are currently before close_prev, we are in yesterday's
+             overnight window
+222      if yesterday.covers_next_day(current_min):
+223          return True
+224
+225      return today.covers(current_min)
+ 
+В.3 Функції позначок до рефакторингу
+GitHub репозиторій: https://github.com/NureKlochkovIllia/ark-pzpi-24-5-klochkov-illia/blob/main/Pract2/ark-pzpi-24-5-klochkov-illia-pract2/before/badges.py
+ 
+52  def _badge(text: str) -> str:
+53      bg, color = _PALETTES.get(text.lower(), ("#f1f5f9", "#64748b"))
+54      return (
+55          f'<span
+                style="{_BADGE_STYLE}background:{bg};color:{color}">'
+56          f"{escape(text)}</span>"
+57      )
+58
+59
+60  def _badge_custom(text: str, bg: str, color: str) -> str:
+61      return (
+62          f'<span
+                style="{_BADGE_STYLE}background:{bg};color:{color}">'
+63          f"{escape(text)}</span>"
+64      )
+65
+66
+67  def status_badge(value: str) -> str:
+68      return _badge(value)
+69
+70
+71  def bool_badge(value: bool, true_label: str = "Yes", false_label:
+        str = "No") -> str:
+72      return _badge(true_label if value else false_label)
+73
+74
+75  def quantity_badge(qty: int) -> str:
+76      if qty > 5:
+77          return _badge_custom(str(qty), "#dcfce7", "#166534")
+78      if qty > 0:
+79          return _badge_custom(str(qty), "#fef9c3", "#854d0e")
+80      return _badge_custom("0", "#fee2e2", "#991b1b")
+81
+82
+83  # ──────────────────────────────────────────────
+84  # Caller
+85  # ──────────────────────────────────────────────
+86
+87  def serialize_enum(value: Any) -> str | None:
+88      """List/detail branch of EnumBadgeField.serialize_value without
+            starlette-admin."""
+89      if value is None:
+90          return None
+91      raw = value.value if hasattr(value, "value") else str(value)
+92      return status_badge(raw)
+ 
+В.4 Функції позначок після рефакторингу
+GitHub репозиторій: https://github.com/NureKlochkovIllia/ark-pzpi-24-5-klochkov-illia/blob/main/Pract2/ark-pzpi-24-5-klochkov-illia-pract2/after/badges.py
+ 
+52  def _badge(text: str) -> str:
+53      bg, color = _PALETTES.get(text.lower(), ("#f1f5f9", "#64748b"))
+54      return (
+55          f'<span
+                style="{_BADGE_STYLE}background:{bg};color:{color}">'
+56          f"{escape(text)}</span>"
+57      )
+58
+59
+60  def _badge_custom(text: str, bg: str, color: str) -> str:
+61      return (
+62          f'<span
+                style="{_BADGE_STYLE}background:{bg};color:{color}">'
+63          f"{escape(text)}</span>"
+64      )
+65
+66
+67  def bool_badge(value: bool, true_label: str = "Yes", false_label:
+        str = "No") -> str:
+68      return _badge(true_label if value else false_label)
+69
+70
+71  def quantity_badge(qty: int) -> str:
+72      if qty > 5:
+73          return _badge_custom(str(qty), "#dcfce7", "#166534")
+74      if qty > 0:
+75          return _badge_custom(str(qty), "#fef9c3", "#854d0e")
+76      return _badge_custom("0", "#fee2e2", "#991b1b")
+77
+78
+79  # ──────────────────────────────────────────────
+80  # Caller
+81  # ──────────────────────────────────────────────
+82
+83  def serialize_enum(value: Any) -> str | None:
+84      """List/detail branch of EnumBadgeField.serialize_value without
+            starlette-admin."""
+85      if value is None:
+86          return None
+87      raw = value.value if hasattr(value, "value") else str(value)
+88      return _badge(raw)
+ 
+В.5 Фікстури для перевірки обох версій
+GitHub репозиторій: https://github.com/NureKlochkovIllia/ark-pzpi-24-5-klochkov-illia/blob/main/Pract2/ark-pzpi-24-5-klochkov-illia-pract2/tests/conftest.py
+ 
+ 1  """Fixtures that run every test against both versions of the
+        code."""
+ 2
+ 3  from importlib import import_module
+ 4  from types import ModuleType
+ 5
+ 6  import pytest
+ 7
+ 8  VERSIONS = ("before", "after")
+ 9
+10
+11  @pytest.fixture(params=VERSIONS)
+12  def working_hours(request: pytest.FixtureRequest) -> ModuleType:
+13      return import_module(f"{request.param}.working_hours")
+14
+15
+16  @pytest.fixture(params=VERSIONS)
+17  def badges(request: pytest.FixtureRequest) -> ModuleType:
+18      return import_module(f"{request.param}.badges")
+ 
+В.6 Тести модуля графіка роботи
+GitHub репозиторій: https://github.com/NureKlochkovIllia/ark-pzpi-24-5-klochkov-illia/blob/main/Pract2/ark-pzpi-24-5-klochkov-illia-pract2/tests/test_working_hours.py
+Перевірка функції compute_is_open_now:
+ 
+106  @pytest.mark.parametrize(
+107      ("week", "now", "expected"),
+108      [
+109          pytest.param({"mon": SHIFT}, at(1, 12), True, id="inside
+                 the shift"),
+110          pytest.param({"mon": SHIFT}, at(1, 7, 59), False,
+                 id="before opening"),
+111          pytest.param({"mon": SHIFT}, at(1, 8), True, id="at
+                 opening"),
+112          pytest.param({"mon": SHIFT}, at(1, 21, 59), True, id="last
+                 minute"),
+113          pytest.param({"mon": SHIFT}, at(1, 22), False, id="at
+                 closing"),
+114          pytest.param({"mon": SHIFT}, at(2, 12), False, id="closed
+                 day"),
+115          pytest.param({"mon": NIGHT}, at(1, 21, 59), False,
+                 id="before the night shift"),
+116          pytest.param({"mon": NIGHT}, at(1, 23), True, id="night
+                 shift today"),
+117          pytest.param({"mon": NIGHT}, at(2, 5, 59), True, id="night
+                 shift from yesterday"),
+118          pytest.param({"mon": NIGHT}, at(2, 6), False, id="night
+                 shift is over"),
+119          pytest.param({"sun": NIGHT}, at(1, 3), True, id="night
+                 shift from Sunday to Monday"),
+120          pytest.param({"mon": NIGHT, "tue": SHIFT}, at(2, 7), False,
+                 id="between shifts"),
+121          pytest.param({"mon": EVENING}, at(1, 23, 59), True,
+                 id="24:00, last minute"),
+122          pytest.param({"mon": EVENING}, at(1, 9, 59), False,
+                 id="24:00, before opening"),
+123          pytest.param({"mon": EVENING}, at(2, 0), False, id="24:00,
+                 next day"),
+124          # Known defect of the original code: the shift starts on
+                 Monday evening,
+125          # yet Monday 03:00 is reported as open. Refactoring must
+                 not change it.
+126          pytest.param({"mon": NIGHT}, at(1, 3), True, id="early
+                 hours of the first day"),
+127      ],
+128  )
+129  def test_is_open_now(
+130      working_hours: ModuleType, week: dict, now: datetime, expected:
+             bool
+131  ) -> None:
+132      schedule = working_hours.WorkingHours(**week)
+133      assert working_hours.compute_is_open_now(schedule, now) is
+             expected
+134      assert working_hours.compute_is_open_now(week, now) is expected
+ 
+Порівняння двох версій між собою:
+ 
+207  def test_versions_agree_for_every_minute() -> None:
+208      same_time = {"open": "09:00", "close": "09:00"}
+209      midnight = {"open": "10:00", "close": "00:00"}
+210      kinds = (None, SHIFT, SHORT, NIGHT, EVENING, FULL, same_time,
+             midnight)
+211      for yesterday, today in product(kinds, repeat=2):
+212          week = {"mon": yesterday, "tue": today}
+213          old_week, new_week = old.WorkingHours(**week),
+                 new.WorkingHours(**week)
+214          for minute in range(24 * 60):
+215              now = at(2, *divmod(minute, 60))
+216              assert new.compute_is_open_now(new_week, now) is
+                     old.compute_is_open_now(
+217                  old_week, now
+218              ), (week, now)
+219
+220
+221  def test_versions_format_every_week_equally() -> None:
+222      for days in product((None, SHIFT, NIGHT, FULL), repeat=7):
+223          week = dict(zip(DAYS, days))
+224          old_week, new_week = old.WorkingHours(**week),
+                 new.WorkingHours(**week)
+225          assert new_week.format_human() == old_week.format_human()
+226          assert new_week.is_always_open() is
+                 old_week.is_always_open()
+ 
+В.7 Тести функцій позначок
+GitHub репозиторій: https://github.com/NureKlochkovIllia/ark-pzpi-24-5-klochkov-illia/blob/main/Pract2/ark-pzpi-24-5-klochkov-illia-pract2/tests/test_badges.py
+ 
+ 1  """HTML of the badges before and after refactoring."""
+ 2
+ 3  from enum import Enum
+ 4  from types import ModuleType
+ 5
+ 6  import pytest
+ 7
+ 8  STYLE = (
+ 9      "display:inline-block;padding:2px 9px;border-radius:999px;"
+10      "font-size:.78em;font-weight:600;"
+11  )
+12  GREEN = ("#dcfce7", "#166534")
+13  RED = ("#fee2e2", "#991b1b")
+14  YELLOW = ("#fef9c3", "#854d0e")
+15  GREY = ("#f1f5f9", "#64748b")
+16
+17
+18  class Status(Enum):
+19      PENDING = "pending"
+20      COMPLETED = "completed"
+21
+22
+23  def html(text: str, colors: tuple[str, str]) -> str:
+24      background, color = colors
+25      return f'<span
+            style="{STYLE}background:{background};color:{color}">{text}</span>'
+26
+27
+28  @pytest.mark.parametrize(
+29      ("value", "expected"),
+30      [
+31          (Status.PENDING, html("pending", YELLOW)),
+32          (Status.COMPLETED, html("completed", GREEN)),
+33          ("completed", html("completed", GREEN)),
+34          ("Completed", html("Completed", GREEN)),
+35          ("unknown", html("unknown", GREY)),
+36          (42, html("42", GREY)),
+37          ('<b>"x"&', html("&lt;b&gt;&quot;x&quot;&amp;", GREY)),
+38          (None, None),
+39      ],
+40  )
+41  def test_serialize_enum(badges: ModuleType, value: object, expected:
+        str | None) -> None:
+42      assert badges.serialize_enum(value) == expected
+43
+44
+45  def test_bool_badge(badges: ModuleType) -> None:
+46      assert badges.bool_badge(True) == html("Yes", GREEN)
+47      assert badges.bool_badge(False) == html("No", RED)
+48      assert badges.bool_badge(True, "Verified", "Stale") ==
+            html("Verified", GREEN)
+49      assert badges.bool_badge(False, "Fresh", "<Stale>") ==
+            html("&lt;Stale&gt;", GREY)
+50
+51
+52  @pytest.mark.parametrize(
+53      ("quantity", "expected"),
+54      [
+55          (6, html("6", GREEN)),
+56          (5, html("5", YELLOW)),
+57          (1, html("1", YELLOW)),
+58          (0, html("0", RED)),
+59          (-3, html("0", RED)),
+60      ],
+61  )
+62  def test_quantity_badge(badges: ModuleType, quantity: int, expected:
+        str) -> None:
+63      assert badges.quantity_badge(quantity) == expected
+ 
