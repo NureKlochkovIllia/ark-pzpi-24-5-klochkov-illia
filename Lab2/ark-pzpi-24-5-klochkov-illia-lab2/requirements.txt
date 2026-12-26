@@ -1,0 +1,17 @@
+# Застосунок
+fastapi==0.168.4
+uvicorn[standard]==0.58.0
+SQLAlchemy[asyncio]==2.1.10
+asyncpg==0.32.0
+alembic==1.20.1
+pydantic==2.14.4
+pydantic-settings==2.16.4
+email-validator==2.4.0
+bcrypt==5.1.0
+PyJWT==2.15.1
+
+# Перевірки
+pytest==9.2.0
+pytest-asyncio==1.5.0
+httpx==0.29.0
+ruff==0.17.8

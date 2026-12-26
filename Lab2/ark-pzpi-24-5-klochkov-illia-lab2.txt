@@ -1,0 +1,662 @@
+Харківський національний університет радіоелектроніки
+Факультет комп’ютерних наук
+Катедра програмної інженерії
+
+ЗВІТ
+до лабораторної роботи № 2 з дисципліни “Аналіз та рефакторинг коду” на тему: “Розробка бази даних для серверної частини програмної системи та прикладного програмного інтерфейсу (API)”
+
+Виконав
+ст. гр. ПЗПІ-24-5
+Клочков Ілля	Перевірив
+ст. викладач катедри ПІ
+Дашенков Д. С.
+
+Харків – 2026
+ЗМІСТ
+Вступ	4
+1 Інженерні рішення	5
+1.1 Актори та прецеденти	5
+1.2 Засоби реалізації	6
+1.3 Будова серверної частини	6
+2 База даних	8
+2.1 Концептуальна модель	8
+2.2 Нормалізація	8
+2.3 Структура бази даних	9
+2.4 Обмеження цілісності та індекси	9
+2.5 Міграції	11
+2.6 Дані, що не зберігаються	11
+3 Прикладний програмний інтерфейс	12
+3.1 Загальні правила	12
+3.2 Операції	12
+3.3 Приклади запитів і відповідей	14
+4 Програмна реалізація	16
+4.1 Приймання пакета одним запитом	16
+4.2 Окрема перевірка кожного запису	16
+4.3 Застарілість показника	17
+4.4 Захист останнього адміністратора	18
+4.5 Порушення обмежень як конфлікт 409	18
+5 Перевірка роботи	20
+Висновки	22
+Перелік джерел посилання	23
+Додаток А відеозапис	24
+Додаток Б структура бази даних	25
+Додаток В сервіс приймання даних	26
+Додаток Г репозиторій вимірювань	30
+ВСТУП
+Мета роботи – розробити базу даних та прикладний програмний інтерфейс серверної частини програмної системи для моніторингу якості повітря.
+Завдання роботи:
+    • обрати засоби реалізації та визначити будову серверної частини;
+    • спроєктувати базу даних і довести, що вона відповідає третій нормальній формі;
+    • створити схему бази даних міграцією;
+    • реалізувати API для входу, керування користувачами, приміщеннями, вузлами й порогами, приймання та читання вимірювань, ведення журналу дій;
+    • перевірити роботу тестами;
+    • записати відеодоповідь.
+Посилання на весь програмний код: https://github.com/NureKlochkovIllia/ark-pzpi-24-5-klochkov-illia/blob/main/Lab2/ark-pzpi-24-5-klochkov-illia-lab2. Посилання на відеозапис і його хронологічний опис наведено в додатку А.
+1	ІНЖЕНЕРНІ РІШЕННЯ
+1.1	Актори та прецеденти
+Система має три ролі користувачів і окремого актора – IoT-вузол. Адміністратор успадковує права оператора, а оператор – права спостерігача. Вузол не входить у систему за паролем, а передає власний ключ. Прецеденти, реалізовані в цій роботі, показано на рисунку 1.1.
+
+Рисунок 1.1 – Діаграма прецедентів
+1.2	Засоби реалізації
+Серверну частину написано мовою Python 3.13. Засоби та причини їх вибору наведено в таблиці 1.1.
+Таблиця 1.1 – Засоби реалізації
+Засіб	Для чого обрано
+FastAPI [1]	перевіряє вхідні дані за типами та будує з них опис OpenAPI
+Pydantic	описує схеми запитів і відповідей
+SQLAlchemy, asyncpg [2]	асинхронний доступ до бази даних і конструкції PostgreSQL
+PostgreSQL 17 [3, 4]	обмеження цілісності, ON CONFLICT, блокування рядків
+Alembic [5]	зберігає зміни схеми як код
+PyJWT, bcrypt	токени доступу та хеші паролів
+pytest, httpx, Ruff	тести та статична перевірка коду
+Docker Compose	запускає базу даних і застосунок однією командою
+
+Асинхронність обрано через характер навантаження: вузли часто надсилають короткі пакети, і більшу частину часу запит чекає на базу даних. Перевірка пароля алгоритмом bcrypt навмисно повільна, тому її виконано в окремому потоці, щоб вона не зупиняла обробку інших запитів.
+1.3	Будова серверної частини
+Запит проходить чотири шари: router → service → repository → model. Кожен шар має одну відповідальність.
+    • app/routers визначає шляхи, коди успішних відповідей і найменшу роль, потрібну для дії. Запитів до бази даних тут немає.
+    • app/services містить правила предметної області: перевірку записів, захист останнього адміністратора, початкові пороги. Саме сервіс завершує транзакцію викликом commit.
+    • app/repositories виконує запити до бази даних. Репозиторії викликають лише flush, тому кілька дій одного сервісу потрапляють в одну транзакцію. Наприклад, приміщення та його пороги створюються разом.
+    • app/models описує таблиці, типи й обмеження.
+Поряд із шарами є app/schemas (формати запитів і відповідей) та app/core (налаштування, паролі й токени, залежності, помилки). Сервіси породжують помилки предметної області, які нічого не знають про HTTP. Коди відповідей їм призначає app/main.py. Поточний час передається в сервіси параметром, тому тести можуть його зафіксувати.
+2	БАЗА ДАНИХ
+2.1	Концептуальна модель
+Предметна область складається із семи сутностей. Приміщення має вузли та власні пороги. Вузол передає вимірювання. Кожне вимірювання та кожен поріг стосуються одного показника. Дії з приміщенням фіксуються в журналі користувачем або кнопкою вузла. ER-діаграму показано на рисунку 2.1.
+
+Рисунок 2.1 – Концептуальна ER-діаграма
+2.2	Нормалізація
+Перша нормальна форма. Кожне поле містить одне неподільне значення, повторюваних груп немає. Вузол надсилає в одному записі чотири показники, але сервер зберігає їх чотирма рядками таблиці measurements з полями metric_code і value. Пороги приміщення зберігаються не списком у таблиці rooms, а окремими рядками таблиці thresholds.
+Друга нормальна форма. Первинні ключі таблиць складаються з одного поля, тому часткової залежності від них не може бути. Перевірити треба й складені потенційні ключі. У таблиці measurements таким є (node_id, metric_code, measured_at), а в таблиці thresholds – (room_id, metric_code, direction). Значення value та limit_value залежать від усього ключа. Одиниця й діапазон датчика залежать лише від коду показника, тобто від частини ключа, тому їх винесено в таблицю metrics.
+Третя нормальна форма. Неключові поля не залежать одне від одного через транзитивні залежності. Назву приміщення зберігає лише rooms, серійний номер і версію прошивки – лише nodes, одиницю показника – лише metrics. Інші таблиці мають тільки зовнішні ключі.
+Окремого пояснення потребує measurements.room_id. Здається, що приміщення визначається вузлом: node_id → room_id. Тоді поле порушувало б 3НФ. Насправді такої залежності немає: адміністратор може перенести вузол в інше приміщення. Старі вимірювання зроблено в попередньому приміщенні, а нові – в новому. Отже, приміщення є властивістю самого вимірювання. Без цього поля після перенесення вузла вся його історія перейшла б до нового приміщення. З тієї самої причини room_id є в записі журналу.
+2.3	Структура бази даних
+Схема має сім таблиць, усі моменти часу зберігаються типом timestamptz. Ключами є bigint з автоматичним нумеруванням, крім таблиці metrics, де ключем є текстовий код показника. Структуру з типами полів і зв’язками показано на рисунку Б.1 у додатку Б. Описи таблиць мовою Python розміщено в репозиторії, у теці app/models.
+2.4	Обмеження цілісності та індекси
+Правила, які має гарантувати сховище, задано обмеженнями бази даних. Основні з них наведено в таблиці 2.1.
+Таблиця 2.1 – Обмеження цілісності
+Обмеження	Що гарантує
+users.email, rooms.name, rooms.qr_token, nodes.serial, nodes.api_key_hash унікальні	немає двох однакових записів
+measurements (node_id, metric_code, measured_at) унікальні	повторний пакет не створює дублікатів
+thresholds (room_id, metric_code, direction) унікальні	один поріг на показник і напрям
+journal_entries (node_id, kind, started_at) унікальні	повторне повідомлення кнопки не створює другого запису
+CHECK: plan_x, plan_y від 0 до 1; hysteresis > 0; ended_at >= started_at	значення мають зміст
+CHECK для role, locale, kind, direction, status	лише дозволені значення переліку
+зовнішні ключі з ON DELETE RESTRICT	приміщення з вузлами, вимірюваннями чи журналом і вузол із вимірюваннями не видаляються
+thresholds.room_id з ON DELETE CASCADE	пороги видаляються разом із приміщенням
+journal_entries.user_id, node_id з ON DELETE SET NULL	запис журналу переживає видалення автора або вузла
+
+Поведінку RESTRICT, CASCADE і SET NULL описано в документації PostgreSQL [4]. Переліки зберігаються рядками з CHECK, а не типом ENUM, бо такий список легше змінити міграцією.
+Унікальні обмеження PostgreSQL підтримує індексами автоматично [4]. Крім них створено три індекси:
+    • measurements (room_id, metric_code, measured_at) – для історії та пошуку найновішого значення;
+    • journal_entries (room_id, started_at) – для журналу приміщення;
+    • nodes (room_id) – для пошуку вузлів приміщення.
+2.5	Міграції
+Схему створює одна міграція Alembic 0001_initial_schema.py (тека migrations/versions репозиторію). Вона створює таблиці в порядку залежностей і одразу заповнює довідник metrics чотирма показниками: co2 (300–10000 ppm), pm25 (0–1000 мкг/м³), temperature (−40–85 °C), humidity (0–100 %). Функція downgrade видаляє таблиці у зворотному порядку. Під час запуску контейнера команда alembic upgrade head виконується перед стартом застосунку [5].
+2.6	Дані, що не зберігаються
+Ознаку застарілого значення не записано в базу даних: вона залежить від поточного часу й змінилася б без жодного запису. Сервер обчислює її під час читання: значення застаріле, якщо різниця між поточним часом і меншим із двох моментів measured_at та last_seen_at перевищує 90 с. Так само не зберігаються «останні значення» приміщення: їх щоразу обирає запит із таблиці measurements. Паролі та ключі вузлів у відкритому вигляді не зберігаються, лише хеші: bcrypt для паролів і SHA-256 для ключів. Ключ вузла має 256 випадкових бітів, тому повільне хешування для нього не потрібне.
+3	ПРИКЛАДНИЙ ПРОГРАМНИЙ ІНТЕРФЕЙС
+3.1	Загальні правила
+Усі шляхи мають префікс /api/v1, тіла запитів і відповідей передаються у форматі JSON. Опис OpenAPI доступний за адресою /openapi.json, інтерактивна документація – /docs.
+    • Користувач отримує JWT через POST /auth/login і передає його в заголовку Authorization: Bearer. За замовчуванням токен діє 60 хв. Роль і активність перевіряються за базою даних під час кожного запиту.
+    • Вузол передає ключ у заголовку X-Node-Key. Ключ повертається лише під час реєстрації вузла або заміни ключа.
+    • Час передають рядком ISO 8601 із часовим поясом. У відповідях він завжди в UTC із суфіксом Z.
+    • Сторінки. Списки повертають {"items": [], "total": 0}. Параметр limit має значення від 1 до 1000 (за замовчуванням 50), offset – від 0.
+    • Помилки мають вигляд {"error": {"code": "…", "message": "…"}}. Помилка перевірки даних додає поле details без надісланих значень, щоб пароль не потрапив у відповідь.
+    • Невідомі поля запиту відхиляються, щоб друкарська помилка не минула непомітно.
+Коди відповідей відповідають значенням із RFC 9110 [6]: 201 – створено, 202 – пакет прийнято, 204 – виконано без тіла відповіді, 401 – особу не підтверджено, 403 – недостатньо прав, 404 – запис не знайдено, 409 – конфлікт із наявними даними, 422 – хибні дані.
+3.2	Операції
+API має 30 операцій, їх перелік наведено в таблиці 3.1. Позначка «спостерігач+» означає роль спостерігача або старшу, «оператор+» – оператора або адміністратора, «увійшов» – будь-який користувач із токеном.
+Таблиця 3.1 – Операції API
+Метод	Шлях	Роль	Призначення
+POST	/auth/login	без входу	вхід
+GET	/users/me	увійшов	мій профіль
+PATCH	/users/me	увійшов	ім’я, мова, пароль
+DELETE	/users/me	увійшов	видалити свій запис
+GET	/users/me/export	увійшов	копія моїх даних
+GET	/users	адміністратор	список користувачів
+POST	/users	адміністратор	створити користувача
+PATCH	/users/{user_id}	адміністратор	змінити користувача
+DELETE	/users/{user_id}	адміністратор	видалити користувача
+GET	/rooms	спостерігач+	список приміщень
+POST	/rooms	адміністратор	створити приміщення
+GET	/rooms/by-qr/{token}	спостерігач+	приміщення за QR-кодом
+GET	/rooms/{room_id}	спостерігач+	одне приміщення
+PATCH	/rooms/{room_id}	адміністратор	змінити приміщення
+DELETE	/rooms/{room_id}	адміністратор	видалити приміщення
+GET	/nodes	адміністратор	список вузлів
+POST	/nodes	адміністратор	зареєструвати вузол
+PATCH	/nodes/{node_id}	адміністратор	змінити вузол
+DELETE	/nodes/{node_id}	адміністратор	видалити вузол
+POST	/nodes/{node_id}/rotate-key	адміністратор	замінити ключ
+GET	/rooms/{room_id}/thresholds	спостерігач+	пороги приміщення
+PUT	/rooms/{room_id}/thresholds	адміністратор	замінити пороги
+GET	/metrics	спостерігач+	довідник показників
+Кінець таблиці 3.1
+Метод	Шлях	Роль	Призначення
+GET	/rooms/{room_id}/measurements	спостерігач+	історія вимірювань
+GET	/rooms/{room_id}/latest	спостерігач+	останні значення
+GET	/rooms/{room_id}/journal	оператор+	журнал приміщення
+POST	/rooms/{room_id}/journal	оператор+	додати запис
+PATCH	/journal/{entry_id}	оператор+	змінити або завершити
+POST	/ingest/measurements	вузол	пакет вимірювань
+POST	/ingest/journal	вузол	дія з кнопки
+3.3	Приклади запитів і відповідей
+Відповіді отримано від запущеного сервера з демонстраційними даними. Токен і пароль приховано, частину JSON записано в один рядок.
+Вхід. Запит POST /api/v1/auth/login і відповідь 200:
+ 
+1  {"email": "admin@airq.example.com", "password": "<пароль>"}
+ 
+ 
+1  {"access_token": "<токен>", "token_type": "bearer",
+2   "expires_in": 3600,
+3   "user": {"id": 1, "email": "admin@airq.example.com",
+4            "full_name": "Олена Коваль", "role": "admin",
+5            "locale": "uk", "is_active": true,
+6            "created_at": "2026-12-23T13:58:31.946997Z"}}
+ 
+Приймання пакета. Запит POST /api/v1/ingest/measurements із ключем першого вузла. Другий запис навмисно містить температуру в кельвінах:
+ 
+1  {"firmware": "1.0.0", "records": [
+2    {"at": "2026-12-23T13:58:39Z", "co2_ppm": 1180,
+3     "pm25_ugm3": 9.4, "temp_c": 23.1, "humidity": 41},
+4    {"at": "2026-12-23T13:58:39Z", "temp_k": 296}]}
+ 
+Відповідь 202: перший запис прийнято, другий відхилено з номером і причиною.
+ 
+1  {"accepted": 1, "duplicates": 0,
+2   "rejected": [{"index": 1, "reason": "unknown_unit"}]}
+ 
+Повтор пакета. Той самий запит, надісланий удруге, не додає рядків:
+ 
+1  {"accepted": 0, "duplicates": 1,
+2   "rejected": [{"index": 1, "reason": "unknown_unit"}]}
+ 
+Останні значення. Запит GET /api/v1/rooms/1/latest, відповідь 200:
+ 
+ 1  {"room_id": 1, "items": [
+ 2   {"metric_code": "co2", "unit": "ppm", "value": 1180.0,
+ 3    "measured_at": "2026-12-23T13:58:39Z",
+ 4    "status": "valid", "is_stale": false},
+ 5   {"metric_code": "humidity", "unit": "%", "value": 41.0,
+ 6    "measured_at": "2026-12-23T13:58:39Z",
+ 7    "status": "valid", "is_stale": false},
+ 8   {"metric_code": "pm25", "unit": "µg/m³", "value": 9.4,
+ 9    "measured_at": "2026-12-23T13:58:39Z",
+10    "status": "valid", "is_stale": false},
+11   {"metric_code": "temperature", "unit": "°C", "value": 23.1,
+12    "measured_at": "2026-12-23T13:58:39Z",
+13    "status": "valid", "is_stale": false}]}
+ 
+Конфлікт. Єдиний адміністратор намагається видалити свій обліковий запис: DELETE /api/v1/users/me, відповідь 409:
+ 
+1  {"error": {"code": "last_admin",
+2    "message": "Потрібен щонайменше один активний адміністратор"}}
+ 
+4	ПРОГРАМНА РЕАЛІЗАЦІЯ
+4.1	Приймання пакета одним запитом
+Увесь пакет вставляється однією командою INSERT … ON CONFLICT DO NOTHING RETURNING [2, 3]:
+ 
+17      async def insert_new(self, rows: list[dict]) -> set[tuple[str,
+            datetime]]:
+18          """Вставляє пакет одним запитом і повертає ключі лише
+                справді нових рядків."""
+19          if not rows:
+20              return set()
+21          statement = (
+22              insert(Measurement)
+23              .values(rows)
+24              .on_conflict_do_nothing(index_elements=["node_id",
+                    "metric_code", "measured_at"])
+25              .returning(Measurement.metric_code,
+                    Measurement.measured_at)
+26          )
+27          result = await self.session.execute(statement)
+28          return {(row.metric_code, row.measured_at) for row in
+                result}
+ 
+Пошук наявних рядків перед вставленням потребував би додаткового запиту, і два однакові пакети, надіслані одночасно, могли б обидва пройти перевірку. Тут дублікати відкидає унікальне обмеження. RETURNING повертає лише справді вставлені рядки [3], тому за їхніми ключами сервіс визначає, скільки записів пакета були новими. Повний код сервісу приймання наведено в додатку В, репозиторію вимірювань – у додатку Г.
+4.2	Окрема перевірка кожного запису
+Схема пакета приймає список записів без перевірки їх вмісту, а кожен запис перевіряється окремо:
+ 
+66      def _parse_batch(
+67          self, raw_records: list, now: datetime
+68      ) -> tuple[list[ParsedRecord], list[RejectedRecord]]:
+69          records, rejected = [], []
+70          for index, raw in enumerate(raw_records):
+71              try:
+72                  records.append(parse_record(raw, now))
+73              except RecordRejectedError as error:
+74                  rejected.append(RejectedRecord(index=index,
+                        reason=error.reason))
+75          return records, rejected
+ 
+Один запис розбирає функція parse_record:
+ 
+41  def parse_record(raw: object, now: datetime) -> ParsedRecord:
+42      record = _validate(raw)
+43      if record.at > now + MAX_CLOCK_SKEW:
+44          raise RecordRejectedError("time_in_future")
+45      values = _collect_values(record)
+46      if not values:
+47          raise RecordRejectedError("no_values")
+48      return ParsedRecord(measured_at=record.at, values=values)
+ 
+Якби список перевірявся цілком, один несправний запис відхилив би весь пакет, і вузол надсилав би його знову без жодної користі. Функція parse_record не звертається до бази даних, тому її перевірено модульними тестами. Вона відхиляє запис без часу, з часом більш як на 5 хв у майбутньому, з невідомим полем або без жодного значення. Градуси Фаренгейта переводяться в градуси Цельсія.
+4.3	Застарілість показника
+Чи застаріло значення, визначає функція _is_stale:
+ 
+17  def _is_stale(
+18      measurement: Measurement | None, last_seen_at: datetime | None,
+            now: datetime
+19  ) -> bool:
+20      """Зв'язку з вузлом замало: окремий датчик міг замовкнути, а
+            вузол міг змінити приміщення."""
+21      if measurement is None or last_seen_at is None:
+22          return True
+23      return now - min(measurement.measured_at, last_seen_at) >
+            STALE_AFTER
+ 
+Часу останнього зв’язку з вузлом замало: один датчик може замовкнути, а вузол і далі надсилатиме інші показники. Часу вимірювання також замало: вузол міг передати накопичені старі дані або змінити приміщення. Тому береться менший із двох моментів. Найновіший рядок кожного показника репозиторій обирає латеральним підзапитом з обмеженням в один рядок (додаток Г).
+4.4	Захист останнього адміністратора
+Перед видаленням, пониженням ролі чи вимкненням адміністратора сервіс перевіряє, чи залишиться інший:
+ 
+86      async def _ensure_not_last_admin(self, user: User) -> None:
+87          if await self.users.lock_active_admin_ids() == [user.id]:
+88              raise ConflictError("last_admin", "Потрібен щонайменше
+                    один активний адміністратор")
+ 
+Рядки адміністраторів репозиторій вибирає з блокуванням:
+ 
+18      async def lock_active_admin_ids(self) -> list[int]:
+19          """Блокує адміністраторів, щоб два паралельні запити не
+                прибрали останніх двох."""
+20          statement = (
+21              select(User.id)
+22              .where(User.role == Role.ADMIN, User.is_active)
+23              .order_by(User.id)
+24              .with_for_update()
+25          )
+26          return list(await self.session.scalars(statement))
+ 
+Конструкція FOR UPDATE блокує рядки активних адміністраторів до кінця транзакції [7]. Без блокування два паралельні запити могли б одночасно побачити двох адміністраторів і прибрати обох.
+4.5	Порушення обмежень як конфлікт 409
+Виняток бази даних перетворює на конфлікт менеджер контексту translate_conflicts:
+ 
+37  @contextmanager
+38  def translate_conflicts() -> Iterator[None]:
+39      try:
+40          yield
+41      except IntegrityError as error:
+42          # asyncpg зберігає назву порушеного обмеження у вихідному
+                винятку.
+43          constraint = getattr(error.orig.__cause__,
+                "constraint_name", None)
+44          if constraint not in CONFLICTS:
+45              raise
+46          raise ConflictError(*CONFLICTS[constraint]) from error
+ 
+Словник CONFLICTS зіставляє назву обмеження з кодом і повідомленням помилки, наприклад uq_users_email з email_taken. Унікальність перевіряє сама база даних, тому між перевіркою та записом немає проміжку, у який міг би втрутитися інший запит. Невідоме порушення передається далі, а не маскується під конфлікт. Назви обмежень передбачувані, бо їх задає NAMING_CONVENTION у базовому класі моделей (файл app/models/base.py).
+5	ПЕРЕВІРКА РОБОТИ
+Проєкт має 114 тестів: 23 модульні та 91 інтеграційний. Модульні перевіряють розбір записів вузла та ієрархію ролей. Інтеграційні звертаються до застосунку через HTTP-клієнт httpx і працюють зі справжнім PostgreSQL, а не з його замінником, бо логіка спирається на ON CONFLICT, обмеження та блокування. Перед запуском створюється окрема база <DB_NAME>_test, її схему будує міграція alembic upgrade head. Після кожного тесту таблиці даних очищуються, довідник показників залишається. Поточний час у тестах зафіксовано, тому перевірки застарілості та часу в майбутньому відтворювані.
+Ключові перевірки наведено в таблиці 5.1, назви тестів подано без префікса test_.
+Таблиця 5.1 – Ключові перевірки
+Тест	Що перевіряє
+repeated_batch_creates_no_duplicates	повтор пакета не додає рядків
+partly_broken_batch_keeps_good_records	добрі записи зберігаються поряд із хибними
+range_defines_status	значення поза діапазоном має стан faulty
+silent_channel_is_stale_while_node_is_online	замовклий датчик позначено застарілим
+last_active_admin_is_protected	останнього адміністратора не видалити й не понизити
+room_with_measurements_cannot_be_deleted	видалення приміщення з даними дає 409
+Кінець таблиці 5.1
+Тест	Що перевіряє
+key_is_shown_once_and_works	ключ вузла показано один раз
+nodes_are_admin_only	вузлами керує лише адміністратор
+login_rejects_bad_body_without_echoing_password	відповідь про помилку не містить пароля
+every_operation_is_described	кожна операція OpenAPI має назву
+
+Тести запускаються командою docker compose run --rm api pytest -q. Під час запуску 23.12.2026 отримано результат 114 passed in 2.75s. Команда alembic check не виявила розбіжностей між моделями та міграцією.
+ВИСНОВКИ
+Розроблено базу даних із семи таблиць у третій нормальній формі та REST API з 30 операцій. Схему створює міграція, а цілісність даних гарантують обмеження PostgreSQL. API приймає пакети від вузлів без дублікатів, відхиляє лише хибні записи, позначає застарілі значення та розмежовує права трьох ролей. Роботу перевірено 114 тестами на справжній базі даних.
+У наступній лабораторній роботі цю основу буде доповнено агрегатами, подіями перевищення порогів, розрахунком результату провітрювання та функціями адміністрування.
+ПЕРЕЛІК ДЖЕРЕЛ ПОСИЛАННЯ
+    1. Features. FastAPI. URL: https://fastapi.tiangolo.com/features/ (дата звернення: 23.12.2026).
+    2. PostgreSQL Dialect. SQLAlchemy 2.1 Documentation. URL: https://docs.sqlalchemy.org/en/21/dialects/postgresql.html (дата звернення: 23.12.2026).
+    3. INSERT. PostgreSQL 17 Documentation. URL: https://www.postgresql.org/docs/17/sql-insert.html (дата звернення: 23.12.2026).
+    4. Constraints. PostgreSQL 17 Documentation. URL: https://www.postgresql.org/docs/17/ddl-constraints.html (дата звернення: 23.12.2026).
+    5. Tutorial. Alembic Documentation. URL: https://alembic.sqlalchemy.org/en/latest/tutorial.html (дата звернення: 23.12.2026).
+    6. RFC 9110. HTTP Semantics. RFC Editor. URL: https://www.rfc-editor.org/rfc/rfc9110.html (дата звернення: 23.12.2026).
+    7. Explicit Locking. PostgreSQL 17 Documentation. URL: https://www.postgresql.org/docs/17/explicit-locking.html (дата звернення: 23.12.2026).
+ДОДАТОК А
+Відеозапис
+Відеозапис доповіді: https://youtu.be/e7hvnHCXqkc
+Хронологічний опис відеозапису:
+00:00 — Вступ
+00:22 — Структура бази даних
+01:54 — Вхід і авторизація в API
+03:07 — Приміщення: створення, зміна, перевірка в базі
+04:08 — Реєстрація вузла та його ключ
+04:52 — Пороги, вимірювання та журнал
+05:31 — Вузол надсилає вимірювання
+06:03 — Провітрювання з кнопки вузла
+07:34 — Інші операції та висновок
+ДОДАТОК Б
+Структура бази даних
+На рисунку Б.1 позначено: PK – первинний ключ; FK – зовнішній ключ; UQ – унікальне поле; однакові номери UQ1, UQ2, UQ3 позначають поля одного складеного обмеження; IX – поле окремого індексу; null – поле може бути порожнім. Стрілка веде від зовнішнього ключа до первинного.
+
+Рисунок Б.1 – Структура бази даних
+ДОДАТОК В
+Сервіс приймання даних
+Файл app/services/ingest.py:
+ 
+  1  """Приймання даних від вузлів."""
+  2
+  3  from datetime import datetime
+  4
+  5  from sqlalchemy.ext.asyncio import AsyncSession
+  6
+  7  from app.core.errors import InvalidDataError
+  8  from app.models.journal import JournalEntry
+  9  from app.models.measurement import MeasurementStatus
+ 10  from app.models.metric import Metric
+ 11  from app.models.node import Node
+ 12  from app.repositories.journal import JournalRepository
+ 13  from app.repositories.measurement import MeasurementRepository
+ 14  from app.repositories.metric import MetricRepository
+ 15  from app.schemas.ingest import IngestResult, MeasurementBatch,
+         NodeJournalEvent, RejectedRecord
+ 16  from app.services.ingest_records import (
+ 17      MAX_CLOCK_SKEW,
+ 18      ParsedRecord,
+ 19      RecordRejectedError,
+ 20      parse_record,
+ 21  )
+ 22  from app.services.integrity import translate_conflicts
+ 23
+ 24
+ 25  class IngestService:
+ 26      def __init__(self, session: AsyncSession) -> None:
+ 27          self.session = session
+ 28          self.metrics = MetricRepository(session)
+ 29          self.measurements = MeasurementRepository(session)
+ 30          self.journal = JournalRepository(session)
+ 31
+ 32      async def ingest_measurements(
+ 33          self, node: Node, batch: MeasurementBatch, now: datetime
+ 34      ) -> IngestResult:
+ 35          records, rejected = self._parse_batch(batch.records, now)
+ 36          accepted = await self._store(node, records)
+ 37          node.last_seen_at = now
+ 38          node.firmware_version = batch.firmware or
+                 node.firmware_version
+ 39          await self.session.commit()
+ 40          return IngestResult(
+ 41              accepted=accepted, duplicates=len(records) - accepted,
+                     rejected=rejected
+ 42          )
+ 43
+ 44      async def ingest_journal(
+ 45          self, node: Node, event: NodeJournalEvent, now: datetime
+ 46      ) -> tuple[JournalEntry, bool]:
+ 47          """Створює запис або завершує наявний; другий елемент
+                 означає, що запис новий."""
+ 48          latest_time = event.ended_at or event.started_at
+ 49          if latest_time > now + MAX_CLOCK_SKEW:
+ 50              raise InvalidDataError("time_in_future", "Час дії в
+                     майбутньому")
+ 51          entry = await self.journal.find_by_node_start(node.id,
+                 event.kind, event.started_at)
+ 52          is_new = entry is None
+ 53          if entry is None:
+ 54              entry = await self._create_entry(node, event)
+ 55          elif event.ended_at is not None:
+ 56              entry.ended_at = event.ended_at
+ 57          node.last_seen_at = now
+ 58          await self.session.commit()
+ 59          return entry, is_new
+ 60
+ 61      async def _create_entry(self, node: Node, event:
+             NodeJournalEvent) -> JournalEntry:
+ 62          entry = JournalEntry(**event.model_dump(),
+                 room_id=node.room_id, node_id=node.id)
+ 63          with translate_conflicts():
+ 64              return await self.journal.add(entry)
+ 65
+ 66      def _parse_batch(
+ 67          self, raw_records: list, now: datetime
+ 68      ) -> tuple[list[ParsedRecord], list[RejectedRecord]]:
+ 69          records, rejected = [], []
+ 70          for index, raw in enumerate(raw_records):
+ 71              try:
+ 72                  records.append(parse_record(raw, now))
+ 73              except RecordRejectedError as error:
+ 74                  rejected.append(RejectedRecord(index=index,
+                         reason=error.reason))
+ 75          return records, rejected
+ 76
+ 77      async def _store(self, node: Node, records: list[ParsedRecord])
+             -> int:
+ 78          """Зберігає записи й повертає, скільки з них додали хоча б
+                 один новий рядок."""
+ 79          metrics = await self.metrics.map_by_code()
+ 80          rows, owners = {}, {}
+ 81          for number, record in enumerate(records):
+ 82              for metric_code, value in record.values.items():
+ 83                  key = (metric_code, record.measured_at)
+ 84                  if key not in rows:
+ 85                      rows[key] = self._build_row(
+ 86                          node, record.measured_at,
+                                 metrics[metric_code], value
+ 87                      )
+ 88                      owners[key] = number
+ 89          inserted = await
+                 self.measurements.insert_new(list(rows.values()))
+ 90          return len({owners[key] for key in inserted})
+ 91
+ 92      def _build_row(self, node: Node, measured_at: datetime, metric:
+             Metric, value: float) -> dict:
+ 93          in_range = metric.is_in_range(value)
+ 94          return {
+ 95              "node_id": node.id,
+ 96              "room_id": node.room_id,
+ 97              "metric_code": metric.code,
+ 98              "measured_at": measured_at,
+ 99              "value": value,
+100              "status": MeasurementStatus.VALID if in_range else
+                     MeasurementStatus.FAULTY,
+101          }
+ 
+Файл app/services/ingest_records.py:
+ 
+ 1  """Розбір записів вузла: чисті функції без бази даних."""
+ 2
+ 3  from dataclasses import dataclass
+ 4  from datetime import datetime, timedelta
+ 5
+ 6  from pydantic import ValidationError
+ 7
+ 8  from app.models.metric import MetricCode
+ 9  from app.schemas.ingest import MeasurementRecord
+10
+11  # Запас на розбіжність годинників вузла та сервера.
+12  MAX_CLOCK_SKEW = timedelta(minutes=5)
+13
+14  FIELD_METRICS = {
+15      "co2_ppm": MetricCode.CO2,
+16      "pm25_ugm3": MetricCode.PM25,
+17      "temp_c": MetricCode.TEMPERATURE,
+18      "temp_f": MetricCode.TEMPERATURE,
+19      "humidity": MetricCode.HUMIDITY,
+20  }
+21
+22
+23  class RecordRejectedError(Exception):
+24      """Запис не можна прийняти; reason потрапляє у відповідь
+            вузлу."""
+25
+26      def __init__(self, reason: str) -> None:
+27          super().__init__(reason)
+28          self.reason = reason
+29
+30
+31  @dataclass(frozen=True)
+32  class ParsedRecord:
+33      measured_at: datetime
+34      values: dict[MetricCode, float]
+35
+36
+37  def fahrenheit_to_celsius(value: float) -> float:
+38      return (value - 32) * 5 / 9
+39
+40
+41  def parse_record(raw: object, now: datetime) -> ParsedRecord:
+42      record = _validate(raw)
+43      if record.at > now + MAX_CLOCK_SKEW:
+44          raise RecordRejectedError("time_in_future")
+45      values = _collect_values(record)
+46      if not values:
+47          raise RecordRejectedError("no_values")
+48      return ParsedRecord(measured_at=record.at, values=values)
+49
+50
+51  def _validate(raw: object) -> MeasurementRecord:
+52      try:
+53          return MeasurementRecord.model_validate(raw)
+54      except ValidationError as error:
+55          raise RecordRejectedError(_rejection_reason(raw, error))
+                from error
+56
+57
+58  def _rejection_reason(raw: object, error: ValidationError) -> str:
+59      if not isinstance(raw, dict):
+60          return "invalid_value"
+61      if any(item["type"] == "extra_forbidden" for item in
+            error.errors()):
+62          return "unknown_unit"
+63      if raw.get("at") is None:
+64          return "missing_time"
+65      return "invalid_value"
+66
+67
+68  def _collect_values(record: MeasurementRecord) -> dict[MetricCode,
+        float]:
+69      """Переводить поля з одиницями у показники; канали з null
+            пропускає."""
+70      # Дві температури в одному записі суперечать одна одній.
+71      if record.temp_c is not None and record.temp_f is not None:
+72          raise RecordRejectedError("invalid_value")
+73      values = {}
+74      for field, metric_code in FIELD_METRICS.items():
+75          value = getattr(record, field)
+76          if value is None:
+77              continue
+78          values[metric_code] = fahrenheit_to_celsius(value) if field
+                == "temp_f" else value
+79      return values
+ 
+ДОДАТОК Г
+Репозиторій вимірювань
+Файл app/repositories/measurement.py:
+ 
+ 1  from datetime import datetime
+ 2
+ 3  from sqlalchemy import Row, select, true
+ 4  from sqlalchemy.dialects.postgresql import insert
+ 5  from sqlalchemy.orm import aliased
+ 6
+ 7  from app.models.measurement import Measurement
+ 8  from app.models.metric import Metric
+ 9  from app.models.node import Node
+10  from app.repositories.base import BaseRepository
+11  from app.schemas.common import PageParams
+12
+13
+14  class MeasurementRepository(BaseRepository[Measurement]):
+15      model = Measurement
+16
+17      async def insert_new(self, rows: list[dict]) -> set[tuple[str,
+            datetime]]:
+18          """Вставляє пакет одним запитом і повертає ключі лише
+                справді нових рядків."""
+19          if not rows:
+20              return set()
+21          statement = (
+22              insert(Measurement)
+23              .values(rows)
+24              .on_conflict_do_nothing(index_elements=["node_id",
+                    "metric_code", "measured_at"])
+25              .returning(Measurement.metric_code,
+                    Measurement.measured_at)
+26          )
+27          result = await self.session.execute(statement)
+28          return {(row.metric_code, row.measured_at) for row in
+                result}
+29
+30      async def list_for_room(
+31          self,
+32          room_id: int,
+33          page: PageParams,
+34          metric_code: str | None,
+35          since: datetime | None,
+36          until: datetime | None,
+37      ) -> tuple[list[Measurement], int]:
+38          statement = select(Measurement).where(Measurement.room_id ==
+                room_id)
+39          if metric_code is not None:
+40              statement = statement.where(Measurement.metric_code ==
+                    metric_code)
+41          if since is not None:
+42              statement = statement.where(Measurement.measured_at >=
+                    since)
+43          if until is not None:
+44              statement = statement.where(Measurement.measured_at <=
+                    until)
+45          return await self.paginate(
+46              statement.order_by(Measurement.measured_at,
+                    Measurement.id), page
+47          )
+48
+49      async def latest_per_metric(self, room_id: int) -> list[Row]:
+50          """Для кожного показника бере один найсвіжіший рядок за
+                індексом, без перебору історії.
+51
+52          Повертає трійки (Metric, Measurement | None, last_seen_at
+                вузла | None).
+53          """
+54          newest = (
+55              select(Measurement)
+56              .where(Measurement.room_id == room_id,
+                    Measurement.metric_code == Metric.code)
+57              .order_by(Measurement.measured_at.desc(),
+                    Measurement.id.desc())
+58              .limit(1)
+59              .lateral()
+60          )
+61          latest = aliased(Measurement, newest)
+62          statement = (
+63              select(Metric, latest, Node.last_seen_at)
+64              .select_from(Metric)
+65              .outerjoin(latest, true())
+66              .outerjoin(Node, Node.id == latest.node_id)
+67              .order_by(Metric.code)
+68          )
+69          return list(await self.session.execute(statement))
+ 
